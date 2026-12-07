@@ -487,7 +487,7 @@ local function checkTeam(ask, done)
     hypixelFields(uuids, function(infos, err)
         local function finish() if done then done() end end
         if err then
-            for _, n in ipairs(ask.nicks) do C.addClue(g, n, cat, ids, false, "on their team's island - teammates not checked (" .. err .. ")") end
+            for _, n in ipairs(ask.nicks) do C.addClue(g, n, cat, ids, false, "team island, unchecked") end
             return finish()
         end
         local unsure = {}
@@ -543,7 +543,7 @@ local function islandTeam(g, own, cat, ids)
     local needed = 0
     local ask = { key = askKey, g = g, cat = cat, ids = ids, nicks = nicks, reals = {} }
     s.asks[#s.asks + 1] = ask
-    for _, n in ipairs(nicks) do C.addClue(g, n, cat, ids, false, "on their team's island - teammates not checked yet") end
+    for _, n in ipairs(nicks) do C.addClue(g, n, cat, ids, false, "team island, unchecked") end
     local function ready()
         needed = needed - 1
         if needed <= 0 then checkTeam(ask) end
@@ -612,7 +612,7 @@ local function woolMaybe(g, s, own, f)
     if not id then return end
     for _, o in ipairs(own) do
         local nm = S(g).byUuid[uuidOfName(g, o) or ""] or o
-        if isNickName(g, nm) then C.addClue(g, nm, f.cat, idsOf(id), false, "only the wool around the bed said whose island it is") end
+        if isNickName(g, nm) then C.addClue(g, nm, f.cat, idsOf(id), false, "island from wool only") end
     end
 end
 
@@ -750,7 +750,7 @@ local function judge(g)
                     if f.look == "skullstack" then
                         for _, o in ipairs(own) do
                             local nm = S(g).byUuid[uuidOfName(g, o) or ""] or o
-                            if isNickName(g, nm) then C.addClue(g, nm, "npc", { "npcskin_skull_stack" }, false, "a Skull Stack on their island (id not confirmed)") end
+                            if isNickName(g, nm) then C.addClue(g, nm, "npc", { "npcskin_skull_stack" }, false, "Skull Stack on their island, id unconfirmed") end
                         end
                     elseif f.cat == "figurine" then
                         local ids, sure = figurineId(f.tokens)
@@ -1168,7 +1168,7 @@ function X.over(g)
             local near = {}
             for _, ev in ipairs(evs) do if C.signFits(ev.features, sign) then near[#near + 1] = ev end end
             for _, ev in ipairs(near) do
-                call(ev.owner, sign.ids, #near > 1 and "more than one winner stood close to it" or (not sign.confirmed and "not seen in a real game yet" or nil))
+                call(ev.owner, sign.ids, #near > 1 and "winners close" or (not sign.confirmed and "not seen in a real game yet" or nil))
             end
         end
     end)
