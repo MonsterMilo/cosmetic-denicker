@@ -3,7 +3,7 @@ plugin = {
     displayName = "Cosmetic Denicker",
     command = "cd",
     prefix = "§dCD",
-    version = "0.2.0",
+    version = "0.2.1",
     minStarfishVersion = "0.1.0-beta.19",
     description = "Spots nicked players' cosmetics and finds who they are after the game",
     readme = [[
@@ -11,13 +11,13 @@ Spots the cosmetics nicked players use in Bed Wars and helps find who they are.
 
 **Setup:**
 1. Get an Aurora API key and set it with `/cd key <key>`.
-2. Turn on **Auto Block Nicks** (or `/cd autoblock`). If a nick changes name later, your block list still shows who it was.
+2. Turn on **Auto Block Nicks** with `/cd autoblock`. If a nick changes name later, your block list still shows who it was.
 
 **After a game** you get a list of nicks and their cosmetics. **[Search]** asks Aurora for players with those cosmetics and lists them all, closest stats first. These are guesses, not confirmations.
 
 Unfound nicks stay in `/cd list` until found or removed. Removing one also unblocks it.
 
-**Commands:** `/cd list` (last game and saved nicks), `/cd search <nick>`, `/cd remove <nick|all>`, `/cd key <key>`, `/cd autoblock [off]`.
+**Commands:** `/cd list`, `/cd search <nick>`, `/cd remove <nick|all>`, `/cd key <key>`, `/cd autoblock [off]`.
 ]],
     dependencies = {
         { name = "hypixel-mod-api" },
@@ -39,7 +39,7 @@ table.insert(D.TRAIL_SIGNS, { ids = { "projectiletrail_blood" }, min = { blockdu
 local FX_MOBS = {
     kill = {
         [92] = { ids = { "killeffect_cow_rocket" } },
-        [90] = { ids = { "killeffect_pigsmash" }, adultOnly = true, maybe = "a pig with no hearts seen - Pig Smash shows hearts too" },
+        [90] = { ids = { "killeffect_pigsmash" }, adultOnly = true, maybe = "no hearts seen" },
         [94] = { ids = { "killeffect_squid_missile" } },
         [68] = { ids = { "killeffect_guardian_rocket" } },
         [101] = { ids = { "killeffect_bunny_explosion" } },
@@ -127,7 +127,7 @@ local function setupText()
     local missing = {}
     if not key or key == "" then missing[#missing + 1] = "set your Aurora key" end
     if #missing > 0 then return "Not ready: " .. table.concat(missing, " and ") .. "." end
-    return "Ready. Nicks can be searched after each game."
+    return "Ready."
 end
 
 -- All sections are declared again, in order, when the Setup text changes.
@@ -143,13 +143,13 @@ local function refreshSetup()
         description = text,
         settings = {
             { key = "lookup.key", type = "text", default = "", label = "Aurora Key", description = "Needed to search for who a nick is.", setCommand = "/cd key" },
-            { key = "autoBlock.enabled", type = "toggle", default = false, label = "Auto Block Nicks", description = "Blocks nicks during games. Your block list shows who they were after a renick." },
+            { key = "autoBlock.enabled", type = "toggle", default = false, label = "Auto Block Nicks", description = "Blocks nicks during games." },
         },
     })
     starfish.schema.section({
         key = "lookup",
         label = "Finding Nicks",
-        description = "Aurora lists likely players. These are guesses, not confirmations.",
+        description = "Results are guesses.",
         settings = {
             { key = "lookup.auto", type = "toggle", default = false, label = "Auto Search", description = "Search nicks after each game." },
         },
@@ -246,7 +246,7 @@ end
 
 -- Location
 
-local location = { inGame = false, inLobby = false, server = nil, inBedwars = false }
+local location = { inGame = false, server = nil, inBedwars = false }
 local game = nil       -- the game being played
 local X = nil          -- extras.lua
 local recentGames = {} -- the few games before lastGame
@@ -254,6 +254,8 @@ local lastGame = nil   -- the one before (for /cd list and lookups)
 
 -- Saved nicks: every unresolved nick stays here until it's found or removed.
 local SAVED_MAX = 200
+local GUESSES_PER_LINE = 50     -- guesses per chat line (all are listed)
+local AUTO_SEARCH_GAP_MS = 4000 -- auto searches start this far apart
 local function copy(v)
     if type(v) ~= "table" then return v end
     local t = {}
@@ -321,7 +323,8 @@ local function isNick(player)
 end
 
 local function noteNick(g, player)
-    if not g or not isNick(player) then return nil end
+    -- Nothing before the game starts counts (pregame nicks may dodge).
+    if not g or not g.startAt or not isNick(player) then return nil end
     local key = lower(player.name)
     local n = g.nicks[key]
     if not n then
@@ -1145,16 +1148,17 @@ local function cosmeticCount(n)
     return count
 end
 
+local isBlocked
 local function nickLine(g, n, short)
     local real = n.real or realNameOf(n.name)
     local clues = bestClues(n, starfish.config.get("summary.maybes"))
     local parts = {}
-    local hover = { "§d" .. n.name .. (real and (" §8→ §a" .. real) or " §8(unresolved)") }
+    local hover = { "§d" .. n.name .. (real and (" §8→ §a" .. real) or "") }
     for _, item in ipairs(clues) do
         local k, c = item.kind, item.clue
         local text = idsText(k, c.ids)
         parts[#parts + 1] = "§8" .. (KIND_TAGS[k] or k) .. " " .. (c.sure and "§f" or "§7") .. text .. (c.sure and "" or "?")
-        hover[#hover + 1] = "§7" .. KINDS[k].label .. ": " .. (c.sure and "§f" or "§e") .. text .. (c.why and (" §8(" .. c.why .. ")") or "")
+        hover[#hover + 1] = "§7" .. KINDS[k].label .. ": " .. (c.sure and "§f" or "§e") .. text .. (c.why and (" §8- " .. c.why) or "")
     end
     if n.numbers.finals then hover[#hover + 1] = "§7Finals: §f" .. n.numbers.finals end
     if n.numbers.beds then hover[#hover + 1] = "§7Beds: §f" .. n.numbers.beds end
@@ -1164,7 +1168,7 @@ local function nickLine(g, n, short)
     if not real and not short then
         if cosmeticCount(n) <= 1 then line = line .. starfish.text.of(" §8few clues") end
         line = line .. starfish.text.of(" ") .. component("§b[Search]", "§7Ask Aurora for likely players", "/cd search " .. n.name)
-        if n.saved then
+        if n.saved or isBlocked(n.name) then
             line = line .. starfish.text.of(" ") .. component("§7[Remove]", "§7Remove and unblock", "/cd remove " .. n.name)
         end
     end
@@ -1195,7 +1199,7 @@ local function setBlocked(name, on)
     starfish.config.set("blocked", copy)
 end
 
-local function isBlocked(name)
+isBlocked = function(name)
     return (starfish.config.get("blocked") or {})[lower(name)] == true
 end
 
@@ -1233,7 +1237,7 @@ local function autoBlock(g)
     pumpBlocks()
 end
 
--- Lookups: Aurora lists likely players (guesses: /profile can't confirm any more)
+-- Lookups: Aurora lists likely players (guesses only)
 
 local trace = function(text) starfish.log.debug(text) end
 local function status(text) starfish.chat.info(text) end
@@ -1263,18 +1267,28 @@ local function showGuesses(n, names, high)
     local s = savedList()
     local e = s[lower(n.name)]
     if e then e.guesses = n.guesses; starfish.config.set("saved", s) end
-    local line = starfish.text.of("§7Likely §c" .. n.name .. "§7 (" .. #names .. "): ")
+    -- All of them, over several lines so one chat line never gets too long.
+    local sorted = n.numbers and (n.numbers.finals or n.numbers.beds)
+    local line = starfish.text.of("§7Likely §c" .. n.name .. " §8· §7" .. #names .. ": ")
     for i, name in ipairs(names) do
-        if i > 1 then line = line .. starfish.text.of("§7, ") end
+        if i > 1 and (i - 1) % GUESSES_PER_LINE == 0 then
+            starfish.chat.sendToClient(line)
+            line = starfish.text.of("§7")
+        elseif i > 1 then
+            line = line .. starfish.text.of("§7, ")
+        end
         local far = high and high[lower(name)]
-        local hover = far and "§7Stats higher than the nick's" or ("§7A guess from matching cosmetics" .. (i == 1 and "\n§7Closest stats" or ""))
+        local hover = far and "§7Stats higher than the nick's" or ("§7A guess from matching cosmetics" .. ((i == 1 and sorted) and "\n§7Closest stats" or ""))
         line = line .. component((far and "§8" or "§e") .. name, hover, nil, name)
     end
     starfish.chat.sendToClient(line)
 end
 
 local function search(n, quiet)
-    if n.searching then return end
+    if n.searching then
+        if not quiet then status("§7Already searching §c" .. n.name) end
+        return
+    end
     local key = starfish.config.get("lookup.key")
     if not key or key == "" then
         starfish.chat.sendToClient(starfish.text.of("§cSet your Aurora key first. ") .. component("§f[/cd key]", "§7Paste your key after it", nil, "/cd key "))
@@ -1391,9 +1405,14 @@ local function autoLookups(g)
     if not starfish.config.get("lookup.auto") or not g then return end
     local key0 = starfish.config.get("lookup.key")
     if not key0 or key0 == "" then return end
+    -- One at a time, a few seconds apart, to go easy on Aurora's rate limit.
+    local i = 0
     for _, key in ipairs(g.order) do
         local n = g.nicks[key]
-        if not (n.real or realNameOf(n.name)) and lookupBody(n) and cosmeticCount(n) > 1 then search(n, true) end
+        if not (n.real or realNameOf(n.name)) and lookupBody(n) and cosmeticCount(n) > 1 then
+            starfish.timers.delay(i * AUTO_SEARCH_GAP_MS, function() search(n, true) end)
+            i = i + 1
+        end
     end
 end
 
@@ -1445,7 +1464,7 @@ starfish.events.on("chat:receive", function(e)
         end
     end
     if game and location.inGame then
-        if not game.startAt and text:find("Protect your bed and destroy the enemy beds", 1, true) then X.start(game) end
+        if not game.startAt and text:find("Protect your bed and destroy the enemy beds", 1, true) then X.start(game); scanTab(game) end
         if game.startAt and not game.overAt and text:find("1st Killer %- ") then X.over(game) end
         onKillLine(game, text, raw)
     end
@@ -1488,10 +1507,10 @@ local function endGame()
         local noKey = not key or key == ""
         if next(g.nicks) and not starfish.config.get("hinted") and (noKey or not starfish.config.get("autoBlock.enabled")) then
             starfish.config.set("hinted", true)
-            local msg = starfish.text.of("§dCosmetic Denicker§7: set up ")
+            local msg = starfish.text.of("§7Set up ")
             if noKey then msg = msg .. component("§f[Aurora Key]", "§7Paste your key after /cd key", nil, "/cd key ") .. starfish.text.of(" ") end
             if not starfish.config.get("autoBlock.enabled") then msg = msg .. component("§a[Auto Block]", "§7Block nicks during games", "/cd autoblock on") end
-            starfish.chat.sendToClient(msg)
+            starfish.chat.info(msg)
         end
         autoLookups(g)
         -- Only the nicks are needed from here on (once a dance has been judged).
@@ -1508,7 +1527,6 @@ local function applyLocation(loc)
     location.server = loc.serverName
     location.inBedwars = loc.serverType == "BEDWARS"
     location.inGame = location.inBedwars and loc.lobbyName == nil and loc.mode ~= nil
-    location.inLobby = loc.lobbyName ~= nil
     if wasGame and (changed or not location.inGame) then endGame() end
     if location.inGame and (changed or not game) then
         game = newGame()
@@ -1606,7 +1624,8 @@ starfish.commands.register("remove", {
         starfish.config.set("saved", {})
         return "§7Saved nicks cleared."
     end
-    if unsave(nick) then queueUnblock(nick); return "§7Removed §c" .. nick .. "§7." end
+    local wasBlocked = isBlocked(nick)
+    if unsave(nick) or wasBlocked then queueUnblock(nick); return "§7Removed §c" .. nick .. "§7." end
     return "§7" .. nick .. " isn't saved."
 end)
 
