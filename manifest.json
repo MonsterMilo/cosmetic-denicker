@@ -1,7 +1,7 @@
 {
   "name": "cosmetic-denicker",
   "display_name": "Cosmetic Denicker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Spots nicked players' cosmetics and finds who they are after the game",
   "prefix": "§dCD",
   "homepage": null,
@@ -36,7 +36,7 @@
     },
     {
       "usage": "/search <nick>",
-      "description": "Find who a nick is, or stop"
+      "description": "List likely players for a nick"
     }
   ],
   "min_starfish_version": "0.1.0-beta.19"
