@@ -3,21 +3,21 @@ plugin = {
     displayName = "Cosmetic Denicker",
     command = "cd",
     prefix = "§dCD",
-    version = "0.1.5",
+    version = "0.2.0",
     minStarfishVersion = "0.1.0-beta.19",
-    description = "Beta. Spots nicked players' cosmetics and finds who they are after the game",
+    description = "Spots nicked players' cosmetics and finds who they are after the game",
     readme = [[
 Spots the cosmetics nicked players use in Bed Wars and helps find who they are.
 
-**Setup** (the Setup section in settings says what's missing)
+**Setup:**
 1. Get an Aurora API key and set it with `/cd key <key>`.
-2. Turn on **Auto Block Nicks** (or `/cd autoblock`). Only a blocked nick can be confirmed.
+2. Turn on **Auto Block Nicks** (or `/cd autoblock`). If a nick changes name later, your block list still shows who it was.
 
-**After a game** you get a list of nicks and their cosmetics. **[Search]** asks Aurora for players with those cosmetics. In the next lobby each one is checked with `/profile`: the real account shows "Unblock Player". The menus open and close by themselves, and the action bar shows progress.
+**After a game** you get a list of nicks and their cosmetics. **[Search]** asks Aurora for players with those cosmetics and lists them all, closest stats first. These are guesses, not confirmations.
 
-Unfound nicks stay in `/cd saved` until found or removed. Removing one also unblocks it.
+Unfound nicks stay in `/cd list` until found or removed. Removing one also unblocks it.
 
-**Commands:** `/cd list` (last game), `/cd saved`, `/cd search <nick>`, `/cd remove <nick>`, `/cd clear confirm`, `/cd key <key>`, `/cd autoblock [off]`, `/cd stop`.
+**Commands:** `/cd list` (last game and saved nicks), `/cd search <nick>`, `/cd remove <nick|all>`, `/cd key <key>`, `/cd autoblock [off]`.
 ]],
     dependencies = {
         { name = "hypixel-mod-api" },
@@ -72,12 +72,7 @@ local TRAIL_BLOCKS = 2.5
 local SHOOTER_BLOCKS = 3      -- a shot's shooter: the player this close to where it appeared
 local TWIN_MS = 150
 local HEAL_POOL_PUFF = 40
-local MENU_WAIT_MS = 5000
-local MENU_SETTLE_MS = 600
-local LOBBY_SETTLE_MS = 2500
 local BLOCK_GAP_MS = 1500
-local CHECK_GAP_MS = 1500     -- between /profile checks
-local MAX_CANDIDATES = 20
 local DANCE_WAIT_MS = 10000   -- a victory dance is judged this long after the game ends
 local AURORA_URL = "https://api.bordic.xyz/v3/lookup/players"
 
@@ -125,17 +120,14 @@ local KIND_ORDER = { "effect", "bed", "trail", "killmsg", "deathcry", "dance", "
 
 -- Config schema
 
--- Setup comes first; its description says what's missing or what's running.
-local setupNote = nil -- set while a search is running
+-- Setup comes first; its description says what's missing.
 
 local function setupText()
-    if setupNote then return setupNote end
     local key = starfish.config.get("lookup.key")
     local missing = {}
     if not key or key == "" then missing[#missing + 1] = "set your Aurora key" end
-    if not starfish.config.get("autoBlock.enabled") then missing[#missing + 1] = "turn on Auto Block Nicks" end
     if #missing > 0 then return "Not ready: " .. table.concat(missing, " and ") .. "." end
-    return "Ready. Nicks get blocked in games and checked after."
+    return "Ready. Nicks can be searched after each game."
 end
 
 -- All sections are declared again, in order, when the Setup text changes.
@@ -151,17 +143,15 @@ local function refreshSetup()
         description = text,
         settings = {
             { key = "lookup.key", type = "text", default = "", label = "Aurora Key", description = "Needed to search for who a nick is.", setCommand = "/cd key" },
-            { key = "autoBlock.enabled", type = "toggle", default = false, label = "Auto Block Nicks", description = "Blocks nicks during games. Only blocked nicks can be confirmed." },
+            { key = "autoBlock.enabled", type = "toggle", default = false, label = "Auto Block Nicks", description = "Blocks nicks during games. Your block list shows who they were after a renick." },
         },
     })
     starfish.schema.section({
         key = "lookup",
         label = "Finding Nicks",
-        description = "Aurora suggests players, then /profile confirms the right one in a lobby.",
+        description = "Aurora lists likely players. These are guesses, not confirmations.",
         settings = {
             { key = "lookup.auto", type = "toggle", default = false, label = "Auto Search", description = "Search nicks after each game." },
-            { key = "profile.enabled", type = "toggle", default = true, label = "Confirm With /profile", description = "Off: only list the players Aurora suggests." },
-            { key = "profile.unblock", type = "toggle", default = true, label = "Auto Unblock", description = "Unblock a nick once it's found." },
         },
     })
     starfish.schema.section({
@@ -175,7 +165,7 @@ local function refreshSetup()
 end
 refreshSetup()
 
-for _, k in ipairs({ "lookup.key", "autoBlock.enabled" }) do
+for _, k in ipairs({ "lookup.key" }) do
     pcall(starfish.config.onChange, k, function() refreshSetup() end)
 end
 
@@ -247,10 +237,8 @@ local function denicker()
     return starfish.plugins.optional("denicker")
 end
 
-local foundByUs = {} -- nick (lower) -> real name, found with /profile
 
 local function realNameOf(nick)
-    if nick and foundByUs[nick:lower()] then return foundByUs[nick:lower()] end
     local dn = denicker()
     local ok, real = pcall(function() return dn and dn.getRealName(nick) end)
     return ok and real or nil
@@ -288,7 +276,7 @@ local function saveNicks(g)
         local n = g.nicks[key]
         if not (n.real or realNameOf(n.name)) and (next(n.clues) or next(n.numbers or {}) or n.killPacks) then
             savedSeq = savedSeq + 1
-            s[key] = { name = n.name, uuid = n.uuid, clues = copy(n.clues), killPacks = copy(n.killPacks), killConflict = n.killConflict or nil, numbers = copy(n.numbers or {}), seq = savedSeq, saved = true }
+            s[key] = { name = n.name, uuid = n.uuid, clues = copy(n.clues), killPacks = copy(n.killPacks), killConflict = n.killConflict or nil, numbers = copy(n.numbers or {}), guesses = n.guesses or (s[key] and s[key].guesses) or nil, seq = savedSeq, saved = true }
         end
     end
     local keys = {}
@@ -822,10 +810,19 @@ local function endShot(g, shot)
     for _, s in ipairs(signs) do
         for _, id in ipairs(s.ids) do if not got[id] then got[id] = true; ids[#ids + 1] = id end end
     end
-    local sure = false
-    for _, s in ipairs(signs) do sure = sure or s.confirmed end
-    -- (Two signs for the same trail are one match.)
-    if #ids > 1 then addClue(g, shot.shooter, "trail", ids, false, "looks like more than one")
+    local sure, sets = false, {}
+    for _, s in ipairs(signs) do
+        sure = sure or s.confirmed
+        local set = {}
+        for _, id in ipairs(s.ids) do set[#set + 1] = id end
+        table.sort(set)
+        sets[table.concat(set, ",")] = true
+    end
+    local kinds = 0
+    for _ in pairs(sets) do kinds = kinds + 1 end
+    -- Two signs for the same trail are one match (sure if either is); one
+    -- sign can name a trail twice (Fire is also "fireball").
+    if kinds > 1 then addClue(g, shot.shooter, "trail", ids, false, "looks like more than one")
     elseif not sure then addClue(g, shot.shooter, "trail", ids, false, "not confirmed yet")
     else addClue(g, shot.shooter, "trail", ids, true) end
 end
@@ -1161,11 +1158,12 @@ local function nickLine(g, n, short)
     end
     if n.numbers.finals then hover[#hover + 1] = "§7Finals: §f" .. n.numbers.finals end
     if n.numbers.beds then hover[#hover + 1] = "§7Beds: §f" .. n.numbers.beds end
+    if not real and n.guesses and #n.guesses > 0 then hover[#hover + 1] = "§7Likely: §e" .. table.concat(n.guesses, "§7, §e") end
     local head = component((real and "§a" or "§c") .. n.name .. (real and (" §8→ §a" .. real) or ""), table.concat(hover, "\n"))
     local line = head .. starfish.text.of(" §8· " .. (#parts > 0 and table.concat(parts, "§8, ") or "§8no cosmetics seen"))
     if not real and not short then
         if cosmeticCount(n) <= 1 then line = line .. starfish.text.of(" §8few clues") end
-        line = line .. starfish.text.of(" ") .. component("§b[Search]", "§7Search Aurora and check with /profile", "/cd search " .. n.name)
+        line = line .. starfish.text.of(" ") .. component("§b[Search]", "§7Ask Aurora for likely players", "/cd search " .. n.name)
         if n.saved then
             line = line .. starfish.text.of(" ") .. component("§7[Remove]", "§7Remove and unblock", "/cd remove " .. n.name)
         end
@@ -1202,8 +1200,8 @@ local function isBlocked(name)
 end
 
 local blockQueue, blockBusy, blockBusyAt = {}, false, nil
-
 local ownBlockReplies = {} -- "blocked x" / "unblocked x" -> until when it's hidden
+local lastBlockSend = nil  -- { name, at }: undone if Hypixel refuses
 
 local function pumpBlocks()
     if blockBusy or #blockQueue == 0 then return end
@@ -1235,33 +1233,10 @@ local function autoBlock(g)
     pumpBlocks()
 end
 
--- Lookups: Aurora, then /profile
+-- Lookups: Aurora lists likely players (guesses: /profile can't confirm any more)
 
-local runs = {}       -- queue of { nick, candidates, index, ... }
-local run = nil
-local pending = nil   -- the /profile waiting for its menu
-local nextTimer = nil
-local menuTimeout
-local awaitingBlock = {} -- nick -> run that stopped because it wasn't blocked
-local lastBlockSend = nil -- { name, at }: undone if Hypixel refuses
-
-local function cancel(sub) if sub then pcall(function() sub:off() end) end end
-local seenWindows = {} -- menus already handled (Starfish can still report an old one as open)
-local adopt, trace
-
--- What the search is doing, shown under Setup in the plugin's settings.
-local function noteRun()
-    local r = run
-    local note = nil
-    if r and r.state == "checking" then
-        note = "Checking " .. r.nick .. ": " .. math.min(r.index, #r.candidates) .. " of " .. #r.candidates .. "."
-    elseif r then
-        note = "Waiting for a lobby to check " .. r.nick .. "."
-    end
-    if note ~= setupNote then setupNote = note; refreshSetup() end
-end
-
-local function status(text) starfish.chat.info(text); noteRun() end
+local trace = function(text) starfish.log.debug(text) end
+local function status(text) starfish.chat.info(text) end
 
 local function lookupBody(n)
     local body, used, randoms = {}, {}, {}
@@ -1279,118 +1254,27 @@ local function lookupBody(n)
     return body, used, randoms
 end
 
-local startChecking
-
-local function finishRun(r, text)
-    if run ~= r then return end
-    if text then status(text) end
-    run = nil
-    cancel(nextTimer)
-    noteRun()
-    starfish.timers.delay(500, function()
-        if not run and #runs > 0 then run = table.remove(runs, 1); startChecking(run) end
-    end)
-end
-
-local function checkNext(r)
-    r.nextAt = nil
-    if run ~= r or r.state ~= "checking" then return end
-    if location.inGame then r.state = "paused"; status("§7Paused. Checks go on in the next lobby.") return end
-    if r.index > #r.candidates then
-        finishRun(r, "§7None of the " .. #r.candidates .. " players were §c" .. r.nick .. "§7. Aurora may not have them.")
-        return
+-- Remembers the guesses on the nick (and its saved copy) and lists them.
+-- Every player Aurora returned is listed, closest stats first; ones whose
+-- stats are well above the nick's come last, in gray.
+local function showGuesses(n, names, high)
+    n.guesses = {}
+    for i, name in ipairs(names) do n.guesses[i] = name end
+    local s = savedList()
+    local e = s[lower(n.name)]
+    if e then e.guesses = n.guesses; starfish.config.set("saved", s) end
+    local line = starfish.text.of("§7Likely §c" .. n.name .. "§7 (" .. #names .. "): ")
+    for i, name in ipairs(names) do
+        if i > 1 then line = line .. starfish.text.of("§7, ") end
+        local far = high and high[lower(name)]
+        local hover = far and "§7Stats higher than the nick's" or ("§7A guess from matching cosmetics" .. (i == 1 and "\n§7Closest stats" or ""))
+        line = line .. component((far and "§8" or "§e") .. name, hover, nil, name)
     end
-    local name = r.candidates[r.index]
-    noteRun()
-    pcall(starfish.chat.actionBar, "§7Checking §c" .. r.nick .. "§7: §f" .. r.index .. "/" .. #r.candidates)
-    pending = { run = r, name = name, sentAt = now(), deadline = now() + MENU_WAIT_MS, windowId = nil, retries = r.retries or 0 }
-    starfish.chat.sendToServer("/profile " .. name)
-end
-
-menuTimeout = function(p)
-    local r, name = p.run, p.name
-    trace("/profile " .. name .. ": no menu within 5s")
-    pending = nil
-    if run ~= r then return end
-    r.retries = 0
-    r.timeouts = (r.timeouts or 0) + 1
-    if r.timeouts >= 3 then
-        -- Three silent in a row: try those again next lobby.
-        r.index = r.index - 2
-        r.timeouts = 0
-        r.state = "paused"
-        status("§e/profile isn't answering. Checks go on in the next lobby.")
-        return
-    end
-    r.unknown = r.unknown + 1
-    r.index = r.index + 1
-    r.nextAt = now() + CHECK_GAP_MS
-    nextTimer = starfish.timers.delay(CHECK_GAP_MS, function() checkNext(r) end)
-end
-
-local function nextAfter(r)
-    pending = nil
-    r.index = r.index + 1
-    r.retries = 0
-    r.nextAt = now() + CHECK_GAP_MS
-    nextTimer = starfish.timers.delay(CHECK_GAP_MS, function() checkNext(r) end)
-end
-
-startChecking = function(r)
-    if run ~= r then return end
-    if not starfish.config.get("profile.enabled") then
-        local list = {}
-        for i = 1, math.min(10, #r.candidates) do list[i] = r.candidates[i] end
-        finishRun(r, "§7Possible players for §c" .. r.nick .. "§7: §f" .. table.concat(list, "§7, §f"))
-        return
-    end
-    if not isBlocked(r.nick) then
-        awaitingBlock[lower(r.nick)] = r
-        local list = {}
-        for i = 1, math.min(10, #r.candidates) do list[i] = r.candidates[i] end
-        status("§c" .. r.nick .. "§7 wasn't blocked in the game, so /profile can't confirm it. Possible players: §f" .. table.concat(list, "§7, §f"))
-        if not starfish.config.get("autoBlock.enabled") then
-            starfish.chat.sendToClient(starfish.text.of("§7Turn on Auto Block Nicks so the next ones can be checked. ")
-                .. component("§a[Turn On]", "§7Block nicks during games", "/cd autoblock on"))
-        end
-        finishRun(r)
-        return
-    end
-    if location.inGame or not location.inLobby then
-        r.state = "paused"
-        status("§f" .. #r.candidates .. "§7 possible players for §c" .. r.nick .. "§7. They'll be checked with /profile in the next lobby.")
-        return
-    end
-    r.state = "checking"
-    status(component("§7Checking §f" .. #r.candidates .. "§7 players for §c" .. r.nick .. "§7...", "§7With /profile. Menus open and close by themselves."))
-    checkNext(r)
-end
-
-local function finishMatch(r, real)
-    finishRun(r, component("§c" .. r.nick .. " §7is §a" .. real .. "§7!", "§7Confirmed with /profile"))
-    pcall(function() starfish.client.world.playSound("random.levelup", { volume = 1, pitch = 1 }) end)
-    foundByUs[lower(r.nick)] = real
-    unsave(r.nick)
-    local games = {}
-    for _, g in ipairs({ game or false, lastGame or false }) do if g then games[#games + 1] = g end end
-    for _, g in ipairs(recentGames or {}) do games[#games + 1] = g end
-    for _, g in ipairs(games) do
-        local n = g.nicks[lower(r.nick)]
-        if n then
-            n.real = real
-            -- Island cosmetics it shared with other nicks can now go to them.
-            if X then X.resolved(g, r.nick, real, function() resave(g) end) end
-        end
-    end
-    starfish.events.emit("cosmetic-denicker:resolved", { nickName = r.nick, realName = real })
-    if starfish.config.get("profile.unblock") then
-        queueUnblock(r.nick)
-    end
+    starfish.chat.sendToClient(line)
 end
 
 local function search(n, quiet)
-    if run and lower(run.nick) == lower(n.name) then return end
-    for _, r in ipairs(runs) do if lower(r.nick) == lower(n.name) then return end end
+    if n.searching then return end
     local key = starfish.config.get("lookup.key")
     if not key or key == "" then
         starfish.chat.sendToClient(starfish.text.of("§cSet your Aurora key first. ") .. component("§f[/cd key]", "§7Paste your key after it", nil, "/cd key "))
@@ -1432,13 +1316,13 @@ local function search(n, quiet)
                 local why = ({ [401] = "Aurora rejected the key.", [403] = "Aurora refused this key.", [404] = "nobody found.",
                     [422] = "Aurora couldn't use those values.", [429] = "rate limited, try later." })[res.status or 0]
                 if res.status ~= 404 then
+                    n.searching = nil
                     status("§cAurora: " .. (why or (res.data and (res.data.cause or res.data.message)) or "error, try later."))
                     return
                 end
                 res.data = { data = {} }
             end
-            local max = MAX_CANDIDATES
-            local names, seen = {}, {}
+            local names, seen, high = {}, {}, {}
             -- Aurora's stats can be behind, so an exact finals/beds match is rare:
             -- rank by how close their numbers are instead (never above the nick's).
             local rows = {}
@@ -1456,10 +1340,14 @@ local function search(n, quiet)
                 return any and gap or math.huge
             end
             if n.numbers.finals or n.numbers.beds then
-                local kept = {}
-                for _, r in ipairs(rows) do r.gap = gapOf(r.c); if r.gap then kept[#kept + 1] = r end end
+                local kept, above = {}, {}
+                for _, r in ipairs(rows) do
+                    r.gap = gapOf(r.c)
+                    if r.gap then kept[#kept + 1] = r else r.high = true; above[#above + 1] = r end
+                end
                 table.sort(kept, function(a, b2) if a.gap ~= b2.gap then return a.gap < b2.gap end return a.i < b2.i end)
-                if #kept > 0 then rows = kept end
+                for _, r in ipairs(above) do kept[#kept + 1] = r end
+                rows = kept
             end
             trace(("Aurora for %s: %d rows, top %s"):format(n.name, #res.data.data, (function()
                 local t = {}
@@ -1468,7 +1356,11 @@ local function search(n, quiet)
             for _, r in ipairs(rows) do
                 local c = r.c
                 local name = c.displayname or c.name or c.username
-                if name and not seen[lower(name)] and #names < max then seen[lower(name)] = true; names[#names + 1] = name end
+                if name and not seen[lower(name)] then
+                    seen[lower(name)] = true
+                    names[#names + 1] = name
+                    if r.high then high[lower(name)] = true end
+                end
             end
             if #names == 0 then
                 local fb = favorite(b)
@@ -1483,13 +1375,15 @@ local function search(n, quiet)
                         return ask(nb)
                     end
                 end
+                n.searching = nil
                 status("§7Aurora found nobody for §c" .. n.name .. "§7.")
                 return
             end
-            local r = { nick = n.name, candidates = names, index = 1, unknown = 0, state = "queued" }
-            if run then runs[#runs + 1] = r else run = r; startChecking(r) end
+            n.searching = nil
+            showGuesses(n, names, high)
         end)
     end
+    n.searching = true
     ask(body)
 end
 
@@ -1500,248 +1394,6 @@ local function autoLookups(g)
     for _, key in ipairs(g.order) do
         local n = g.nicks[key]
         if not (n.real or realNameOf(n.name)) and lookupBody(n) and cosmeticCount(n) > 1 then search(n, true) end
-    end
-end
-
--- /profile replies
-
--- What each /profile check saw, in Starfish's debug log.
-trace = function(text) starfish.log.debug(text) end
-
-local function safe(name, fn)
-    return function(e)
-        local ok, err = pcall(fn, e)
-        if not ok then trace("ERROR in " .. name .. ": " .. tostring(err)) end
-    end
-end
-
--- Items can be tables or userdata, lists from 0 or 1, with holes.
-local function eachItem(list, fn, size)
-    if list == nil then return end
-    local ok = pcall(function() for k, v in pairs(list) do fn(k, v) end end)
-    if ok then return end
-    for i = 0, (size or 90) do
-        local got, v = pcall(function() return list[i] end)
-        if got and v ~= nil then fn(i, v) end
-    end
-end
-
-local function field(item, key)
-    local ok, v = pcall(function() return item[key] end)
-    return ok and v or nil
-end
-
-local function textOf(v)
-    if v == nil then return "" end
-    if type(v) == "string" then return plain(v) end
-    local ok, t = pcall(plain, v)
-    if ok and type(t) == "string" then return t end
-    ok, t = pcall(starfish.text.legacy, v)
-    return ok and type(t) == "string" and plain(t) or tostring(v)
-end
-
-local function itemText(item)
-    -- (Menu items come with displayName and a numeric id.)
-    local name = textOf(field(item, "name") or field(item, "displayName"))
-    local lore = {}
-    eachItem(field(item, "lore"), function(_, line) lore[#lore + 1] = textOf(line) end, 30)
-    local id = tostring(field(item, "id") or "")
-    id = ({ ["339"] = "paper", ["154"] = "hopper" })[id] or id
-    return name, table.concat(lore, "\n"), id
-end
-
-local function classify(items)
-    local verdict = "unknown"
-    eachItem(items, function(_, item)
-        if verdict ~= "unknown" or item == nil then return end
-        local name, lore, id = itemText(item)
-        name, lore = lower(name), lower(lore)
-        id = id:gsub("^[%w_]+:", "")
-        if name:find("block", 1, true) or lore:find("block list", 1, true) then
-            if name:find("unblock", 1, true) or lore:find("remove .* from your block list") then verdict = "blocked"
-            elseif name:find("block player", 1, true) or lore:find("add .* to your block list") then verdict = "not"
-            elseif id == "paper" then verdict = "blocked"
-            elseif id == "hopper" then verdict = "not" end
-        end
-    end)
-    if verdict ~= "unknown" then return verdict end
-    -- Names unreadable: go by the item alone (paper = Unblock, hopper = Block).
-    local named, paper, hopper = false, false, false
-    eachItem(items, function(_, item)
-        if item == nil then return end
-        local name, _, id = itemText(item)
-        if name ~= "" then named = true end
-        id = id:gsub("^[%w_]+:", "")
-        if id == "paper" then paper = true elseif id == "hopper" then hopper = true end
-    end)
-    if not named then
-        if paper and not hopper then return "blocked" end
-        if hopper and not paper then return "not" end
-    end
-    return verdict
-end
-
-local function describe(items)
-    local out, n = {}, 0
-    eachItem(items, function(slot, item)
-        n = n + 1
-        local name, lore, id = itemText(item)
-        if name:lower():find("block", 1, true) or lore:lower():find("block", 1, true) then
-            out[#out + 1] = ("[%s] %s \"%s\" %s"):format(tostring(slot), id, name, lore:sub(1, 60))
-        end
-    end)
-    return n .. " items" .. (#out > 0 and (": " .. table.concat(out, "; ")) or " (no block button)")
-end
-
-local function judgeMenu(windowId, final)
-    local p = pending
-    if not p or p.windowId ~= windowId then return end
-    local okV, verdict = pcall(classify, p.items)
-    if not okV then trace("ERROR classify: " .. tostring(verdict)); verdict = "unknown" end
-    -- Items can come one slot at a time: wait for the block button a moment.
-    if verdict == "unknown" and not final then
-        p.settleAt = math.min(p.settleAt or math.huge, now() + MENU_SETTLE_MS)
-        return
-    end
-    p.settleAt = nil
-    pcall(starfish.client.window.closeWindow, windowId)
-    local r = p.run
-    local okD, desc = pcall(describe, p.items)
-    trace(("/profile %s -> %s (%s)"):format(p.name, verdict, okD and desc or ("? " .. tostring(desc))))
-    if run ~= r then pending = nil return end
-    r.timeouts = 0
-    if verdict == "blocked" then pending = nil; finishMatch(r, p.name) return end
-    if verdict == "unknown" then r.unknown = r.unknown + 1 end
-    nextAfter(r)
-end
-
-local function addItems(p, list, slot)
-    if not p.itemsSeen then p.itemsSeen = true; trace("items arrived for " .. p.name .. (slot ~= nil and " (slot)" or " (list)")) end
-    p.items = p.items or {}
-    if slot ~= nil then
-        p.items[slot] = list
-        p.itemCount = (p.itemCount or 0) + 1
-        return
-    end
-    eachItem(list, function(i, item)
-        p.items[i] = item
-        p.itemCount = (p.itemCount or 0) + 1
-    end, p.slotCount)
-end
-
--- A menu that shows up while a check waits is its answer.
-adopt = function(p, windowId, how)
-    if not windowId or windowId <= 0 or p.windowId == windowId then return end
-    if p.windowId then
-        -- Took an old menu for this one: the real one just opened.
-        if how ~= "opened" or not p.polled then return end
-        p.items, p.itemCount = nil, nil
-    end
-    p.polled = how ~= "opened"
-    seenWindows[windowId] = true
-    p.windowId = windowId
-    trace(("menu %d for %s (%s, %dms after /profile)"):format(windowId, p.name, how, now() - p.sentAt))
-    if p.early then
-        for _, ev in ipairs(p.early) do if ev.windowId == windowId then addItems(p, ev.items, ev.slot) end end
-        p.early = nil
-    end
-    -- No answer within 1.5 s: judge what came and move on.
-    p.settleAt = now() + 1500
-    if p.items then judgeMenu(windowId) end
-end
-
--- One steady ticker drives the check (a delay timer can go missing).
-starfish.timers.interval(100, safe("ticker", function()
-    local p = pending
-    -- Backup in case a delay timer never fires.
-    if not p and run and run.state == "checking" and run.nextAt and now() > run.nextAt + 2000 then
-        local r = run
-        r.nextAt = nil
-        cancel(nextTimer)
-        checkNext(r)
-        return
-    end
-    if blockBusy and blockBusyAt and now() - blockBusyAt > BLOCK_GAP_MS + 2000 then blockBusy = false; pumpBlocks() end
-    if not p or not p.deadline then return end
-    if not p.windowId then
-        local ok, id = pcall(function() return starfish.inventory.windowId() end)
-        id = ok and tonumber(id)
-        if id and id > 0 and not seenWindows[id] then adopt(p, id, "seen open") end
-    end
-    if p.windowId then
-        if p.settleAt and now() >= p.settleAt then judgeMenu(p.windowId, true) end
-    elseif now() >= p.deadline then
-        menuTimeout(p)
-    end
-end))
-
-starfish.events.on("inventory:windowOpen", safe("windowOpen", function(e)
-    local p = pending
-    if not p then return end
-    local title = textOf(e.title)
-    trace(("windowOpen id=%s title=%s slots=%s"):format(tostring(e.windowId), title, tostring(e.slotCount)))
-    if p.windowId and not p.polled then return end
-    -- A late menu for someone else isn't this answer.
-    if title ~= "" and not lower(title):find(lower(p.name), 1, true) then
-        seenWindows[tonumber(e.windowId) or -1] = true
-        return
-    end
-    if now() - p.sentAt <= MENU_WAIT_MS then
-        p.slotCount = tonumber(e.slotCount)
-        adopt(p, tonumber(e.windowId), "opened")
-    end
-end))
-
-starfish.events.on("inventory:windowItems", safe("windowItems", function(e)
-    local p = pending
-    if not p then return end
-    local wid = tonumber(e.windowId)
-    if wid == 0 then return end
-    if p.windowId ~= wid then
-        -- (Items before the open: kept until the menu is adopted.)
-        p.early = p.early or {}
-        p.early[#p.early + 1] = { windowId = wid, items = e.items }
-        return
-    end
-    if p.windowId == wid then
-        addItems(p, e.items)
-        judgeMenu(wid)
-    end
-end))
-
-starfish.events.on("inventory:slotUpdate", safe("slotUpdate", function(e)
-    local p = pending
-    local wid = tonumber(e.windowId)
-    if not p or e.item == nil or wid == 0 or wid == -1 then return end
-    if p.windowId ~= wid then
-        p.early = p.early or {}
-        p.early[#p.early + 1] = { windowId = wid, items = e.item, slot = e.slot or 0 }
-        return
-    end
-    if p.windowId == wid then
-        addItems(p, e.item, e.slot or ((p.itemCount or 0) + 1))
-        judgeMenu(wid)
-    end
-end))
-
-local function onProfileChat(text)
-    local p = pending
-    if not p or p.windowId or now() - p.sentAt > 5000 then return end
-    if text:match("^[^:]-: ") then return end
-    local r = p.run
-    local l = lower(text)
-    if l:find("find a player") or l:find("player not found") or l:find("does not exist") or l:find("no player")
-        or l:find("profile is unavailable") or l:find("unavailable") then
-        nextAfter(r)
-    elseif l:find("slow down") or l:find("too fast") or l:find("please wait") or l:find("cooldown") then
-        pending = nil
-        r.retries = (r.retries or 0) + 1
-        if r.retries > 2 then r.state = "paused"; status("§eHypixel says slow down. Checks go on in the next lobby.") return end
-        nextTimer = starfish.timers.delay(5000, function() checkNext(r) end)
-    elseif l:find("only use the social menu in lobbies") or l:find("can't use this here") then
-        pending = nil
-        r.state = "paused"
-        status("§7Checks go on in the next lobby.")
     end
 end
 
@@ -1756,26 +1408,16 @@ X = require("extras")({
 
 -- Chat in
 
--- Hypixel's "Blocked X." / "Unblocked X." for blocks this plugin sent are hidden.
 -- "Blocked X." / "Unblocked X.": keep the block list in step (true if it was one).
 local function onBlockLine(text)
     local blocked = text:match("^Blocked ([%w_]+)%.$")
-    if blocked then
-        setBlocked(blocked, true)
-        lastBlockSend = nil
-        local r = awaitingBlock[lower(blocked)]
-        if r then
-            awaitingBlock[lower(blocked)] = nil
-            r.index, r.unknown, r.state, r.timeouts = 1, 0, "queued", 0
-            if run then runs[#runs + 1] = r else run = r; startChecking(r) end
-        end
-        return true
-    end
+    if blocked then setBlocked(blocked, true); lastBlockSend = nil return true end
     local unblocked = text:match("^Unblocked ([%w_]+)%.$")
     if unblocked then setBlocked(unblocked, false) return true end
     return false
 end
 
+-- Hypixel's replies to blocks this plugin sent are hidden.
 pcall(starfish.chat.onReceive, function(msg)
     local text = plain(msg.legacy or "")
     local verb, who = text:match("^(%a+) ([%w_]+)%.$")
@@ -1802,7 +1444,6 @@ starfish.events.on("chat:receive", function(e)
             lastBlockSend = nil
         end
     end
-    onProfileChat(text)
     if game and location.inGame then
         if not game.startAt and text:find("Protect your bed and destroy the enemy beds", 1, true) then X.start(game) end
         if game.startAt and not game.overAt and text:find("1st Killer %- ") then X.over(game) end
@@ -1844,10 +1485,11 @@ local function endGame()
         saveNicks(g)
         if starfish.config.get("summary.enabled") then showSummary(g) end
         local key = starfish.config.get("lookup.key")
-        if next(g.nicks) and not starfish.config.get("hinted") and (not key or key == "" or not starfish.config.get("autoBlock.enabled")) then
+        local noKey = not key or key == ""
+        if next(g.nicks) and not starfish.config.get("hinted") and (noKey or not starfish.config.get("autoBlock.enabled")) then
             starfish.config.set("hinted", true)
-            local msg = starfish.text.of("§dCosmetic Denicker§7: to find who nicks are, set up ")
-            if not key or key == "" then msg = msg .. component("§f[Aurora Key]", "§7Paste your key after /cd key", nil, "/cd key ") .. starfish.text.of(" ") end
+            local msg = starfish.text.of("§dCosmetic Denicker§7: set up ")
+            if noKey then msg = msg .. component("§f[Aurora Key]", "§7Paste your key after /cd key", nil, "/cd key ") .. starfish.text.of(" ") end
             if not starfish.config.get("autoBlock.enabled") then msg = msg .. component("§a[Auto Block]", "§7Block nicks during games", "/cd autoblock on") end
             starfish.chat.sendToClient(msg)
         end
@@ -1864,7 +1506,6 @@ local function applyLocation(loc)
     local wasGame = location.inGame
     local changed = loc.serverName ~= location.server
     location.server = loc.serverName
-    if changed then for k in pairs(seenWindows) do seenWindows[k] = nil end end
     location.inBedwars = loc.serverType == "BEDWARS"
     location.inGame = location.inBedwars and loc.lobbyName == nil and loc.mode ~= nil
     location.inLobby = loc.lobbyName ~= nil
@@ -1876,20 +1517,15 @@ local function applyLocation(loc)
         scanTab(game)
         starfish.timers.delay(5000, function() if game then scanTab(game) end end)
     end
-    if location.inLobby and run and run.state == "paused" then
-        local r = run
-        starfish.timers.delay(LOBBY_SETTLE_MS, function()
-            if run == r and r.state == "paused" and location.inLobby then startChecking(r) end
-        end)
-    end
 end
 
 starfish.events.on("hypixel:location", function(event)
     applyLocation(event.location)
 end)
 
--- Auto block: once the game is under way, every few seconds
+-- New nicks in the tab list (and auto block), every few seconds once the game is under way.
 starfish.timers.interval(5000, function()
+    if blockBusy and blockBusyAt and now() - blockBusyAt > BLOCK_GAP_MS + 2000 then blockBusy = false; pumpBlocks() end
     if game and game.startAt and location.inGame then
         scanTab(game)
         autoBlock(game)
@@ -1904,8 +1540,6 @@ end)
 
 starfish.events.on("session:detached", function()
     endGame()
-    pending = nil
-    if run and run.state == "checking" then run.state = "paused" end
 end)
 
 -- Commands
@@ -1923,61 +1557,65 @@ local function findNick(name)
     return e
 end
 
-starfish.commands.register("saved", {
-    description = "Show saved nicks",
-}, function()
+-- Saved nicks not found yet (oldest-found dropped), newest first.
+local function savedNicks(skip)
     local s, list = savedList(), {}
     for k, e in pairs(s) do
-        if realNameOf(e.name) then s[k] = nil else list[#list + 1] = e end
+        if realNameOf(e.name) then s[k] = nil
+        elseif not (skip and skip[lower(e.name)]) then list[#list + 1] = e end
     end
     starfish.config.set("saved", s)
-    if #list == 0 then return "§7No saved nicks." end
     table.sort(list, function(a, b) return (a.seq or 0) > (b.seq or 0) end)
-    starfish.chat.info("§f" .. #list .. " saved nick" .. (#list == 1 and "" or "s"))
-    for _, e in ipairs(list) do
-        e.clues = e.clues or {}; e.numbers = e.numbers or {}; e.saved = true
-        starfish.chat.sendToClient(starfish.text.of(" ") .. nickLine(nil, e))
+    return list
+end
+
+starfish.commands.register("list", {
+    description = "Nicks from your last game and saved ones",
+    default = true,
+}, function()
+    local g = game or lastGame
+    local shown = g and showSummary(g)
+    local skip = {}
+    if shown then for key in pairs(g.nicks) do skip[key] = true end end
+    local list = savedNicks(skip)
+    if #list > 0 then
+        starfish.chat.info("§f" .. #list .. " saved nick" .. (#list == 1 and "" or "s") .. (shown and " from earlier" or ""))
+        for _, e in ipairs(list) do
+            e.clues = e.clues or {}; e.numbers = e.numbers or {}; e.saved = true
+            starfish.chat.sendToClient(starfish.text.of(" ") .. nickLine(nil, e))
+        end
+    elseif not shown then
+        return "§7No nicks seen yet."
     end
 end)
 
 starfish.commands.register("remove", {
-    description = "Remove a saved nick",
-    arguments = { { name = "nick", type = "string" } },
+    description = "Remove a saved nick, or all",
+    arguments = { { name = "nick", type = "string" }, { name = "confirm", type = "string", optional = true } },
 }, function(ctx)
-    if unsave(ctx.args.nick) then queueUnblock(ctx.args.nick); return "§7Removed §c" .. ctx.args.nick .. "§7." end
-    return "§7" .. ctx.args.nick .. " isn't saved."
-end)
-
-starfish.commands.register("clear", {
-    description = "Remove all saved nicks",
-    arguments = { { name = "confirm", type = "string", optional = true } },
-}, function(ctx)
-    local s, count = savedList(), 0
-    for _ in pairs(s) do count = count + 1 end
-    if count == 0 then return "§7No saved nicks." end
-    if lower(ctx.args.confirm) ~= "confirm" then
-        return starfish.text.of("§7Remove and unblock " .. count .. " saved nick" .. (count == 1 and "" or "s") .. "? ")
-            .. component("§c[Confirm]", "§7Can't be undone", "/cd clear confirm")
+    local nick = ctx.args.nick
+    if lower(nick) == "all" then
+        local s, count = savedList(), 0
+        for _ in pairs(s) do count = count + 1 end
+        if count == 0 then return "§7No saved nicks." end
+        if lower(ctx.args.confirm) ~= "confirm" then
+            return starfish.text.of("§7Remove and unblock " .. count .. " saved nick" .. (count == 1 and "" or "s") .. "? ")
+                .. component("§c[Confirm]", "§7Can't be undone", "/cd remove all confirm")
+        end
+        for _, e in pairs(s) do queueUnblock(e.name) end
+        starfish.config.set("saved", {})
+        return "§7Saved nicks cleared."
     end
-    for _, e in pairs(s) do queueUnblock(e.name) end
-    starfish.config.set("saved", {})
-    return "§7Saved nicks cleared."
-end)
-
-starfish.commands.register("list", {
-    description = "Nicks in your last game",
-    default = true,
-}, function()
-    local g = game or lastGame
-    if not g or not showSummary(g) then return "§7No nicks seen yet." end
+    if unsave(nick) then queueUnblock(nick); return "§7Removed §c" .. nick .. "§7." end
+    return "§7" .. nick .. " isn't saved."
 end)
 
 starfish.commands.register("search", {
-    description = "Find who a nick is",
+    description = "List likely players for a nick",
     arguments = { { name = "nick", type = "string" } },
 }, function(ctx)
     local n = findNick(ctx.args.nick)
-    if not n then return "§7" .. ctx.args.nick .. " isn't saved. See /cd saved." end
+    if not n then return "§7" .. ctx.args.nick .. " isn't saved. See /cd list." end
     search(n)
 end)
 
@@ -1996,18 +1634,8 @@ starfish.commands.register("autoblock", {
 }, function(ctx)
     local on = lower(ctx.args.state) ~= "off"
     starfish.config.set("autoBlock.enabled", on)
-    refreshSetup()
     if on and game and game.startAt then scanTab(game); autoBlock(game) end
     return on and "§aAuto Block Nicks on." or "§7Auto Block Nicks off."
-end)
-
-starfish.commands.register("stop", {
-    description = "Stop searching",
-}, function()
-    runs = {}
-    pending = nil
-    if run then run = nil; cancel(nextTimer); noteRun(); return "§7Stopped." end
-    return "§7Nothing running."
 end)
 
 -- Exports
@@ -2020,6 +1648,12 @@ starfish.plugin.export("getClues", function(nick)
         out[#out + 1] = { kind = item.kind, ids = item.clue.ids, sure = item.clue.sure }
     end
     return out
+end)
+
+-- Likely real accounts from the last search (guesses), or nil.
+starfish.plugin.export("getGuesses", function(nick)
+    local n = findNick(nick)
+    return n and n.guesses or nil
 end)
 
 -- Startup
