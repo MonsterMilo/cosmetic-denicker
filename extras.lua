@@ -190,7 +190,9 @@ local function islandHome(g, name, pos, how)
         if m and math.abs(pos.y - m) > 8 then return false end
     end
     local old = s.homes[key]
-    if old then
+    if old and old.how == "their wool" and how ~= "their wool" then
+        log("island: %s %s replaces the guess from the wool", name, how)
+    elseif old then
         if flat(old.pos, pos) > 8 then s.bad[key] = true end
         return
     end
@@ -593,6 +595,27 @@ local function decide(g, own, cat, look, f)
     islandTeam(g, own, cat, idsOf(id))
 end
 
+-- An island known only by its wool: what's on it is a maybe, looked at again
+-- once a real spawn point turns up.
+local function woolOnly(s, own)
+    for _, o in ipairs(own) do if s.homes[o] and s.homes[o].how == "their wool" then return true end end
+    return false
+end
+
+local function woolMaybe(g, s, own, f)
+    s.woolMaybes = s.woolMaybes or {}
+    local key = f.key .. "|" .. table.concat(own, ",")
+    if s.woolMaybes[key] then return end
+    s.woolMaybes[key] = true
+    local id = f.look ~= "everyman" and f.look ~= "skullstack" and f.cat ~= "figurine" and lookId(f.cat, f.look) or nil
+    log("island: %s's %s %s (known by the wool only) = %s", table.concat(own, "/"), f.cat, f.look, tostring(id))
+    if not id then return end
+    for _, o in ipairs(own) do
+        local nm = S(g).byUuid[uuidOfName(g, o) or ""] or o
+        if isNickName(g, nm) then C.addClue(g, nm, f.cat, idsOf(id), false, "only the wool around the bed said whose island it is") end
+    end
+end
+
 local function judge(g)
     if not g.startAt or g.overAt then return end
     local s = S(g)
@@ -692,6 +715,8 @@ local function judge(g)
             local own = not copyOf and owners(s, f.pos)
             if copyOf then
                 s.done[f.key] = true
+            elseif own and woolOnly(s, own) then
+                woolMaybe(g, s, own, f)
             elseif own then
                 s.done[f.key] = true
                 local skip = false
@@ -826,7 +851,7 @@ end
 -- just after it all over the map. When one breaks, the "Yellow Bed was
 -- destroyed" line says whose island it is.
 local BED_MATCH_MS = 3000
-local BED_CODES = { red = "c", blue = "9", green = "a", yellow = "e", aqua = "b", white = "f", pink = "d", gray = "7", grey = "7" }
+local BED_CODES = { red = "c", blue = "9", green = "a", yellow = "e", aqua = "b", white = "f", pink = "d", gray = "8", grey = "8" }
 
 -- Scoreboard team colour code -> its players (lowercase) still in this game.
 local function teamsByCode(g)
@@ -856,13 +881,20 @@ end
 
 local function bedPos(b) return { x = b.x + 0.5, y = b.y, z = b.z + 0.5 } end
 
+-- (A guess from wool is replaced by anything better.)
+local function realHome(h) return h and h.how ~= "their wool" and h or nil end
+
 local function placeTeam(g, team, pos, how)
     local s = S(g)
     for _, n in ipairs(team) do
-        local h = s.homes[n]
+        local h = how == "their wool" and s.homes[n] or realHome(s.homes[n])
         if h and flat(h.pos, pos) > ISLAND_NEAR + 4 then log("island: %s spawns far from %s - not used", n, how) return end
     end
-    for _, n in ipairs(team) do if not s.homes[n] then islandHome(g, n, pos, how) end end
+    for _, n in ipairs(team) do
+        if how == "their wool" then
+            if not s.homes[n] then islandHome(g, n, pos, how) end
+        elseif not realHome(s.homes[n]) then islandHome(g, n, pos, how) end
+    end
 end
 
 -- Every island but one known, and every team but one placed: the last is theirs.
@@ -877,7 +909,7 @@ lastLeft = function(g)
         local who
         for code, players in pairs(codes) do
             for _, p in ipairs(players) do
-                local h = s.homes[p]
+                local h = realHome(s.homes[p])
                 if h and flat(h.pos, bedPos(b)) <= ISLAND_NEAR + 4 then who = code end
             end
         end
@@ -912,6 +944,35 @@ local function bedMatch(g)
         end
     end
     lastLeft(g)
+end
+
+-- Wool put down near a bed early on is that island's team colour (a last
+-- resort: what it shows on that island is only a maybe).
+local WOOL_MS, WOOL_BLOCKS, WOOL_MIN, WOOL_SHARE = { 2000, 120000 }, 6, 4, 0.8
+
+local function onWool(g, x, y, z, colour)
+    local since = now() - g.startAt
+    if since < WOOL_MS[1] or since > WOOL_MS[2] then return end
+    local s = S(g)
+    local bed, best = nil, math.huge
+    for _, b in ipairs(s.beds or {}) do
+        local d = math.sqrt((b.x - x) ^ 2 + (b.z - z) ^ 2)
+        if d <= WOOL_BLOCKS and math.abs(b.y - y) <= 4 and d < best then bed, best = b, d end
+    end
+    if not bed or bed.woolDone then return end
+    bed.wool = bed.wool or {}
+    bed.wool[colour] = (bed.wool[colour] or 0) + 1
+    bed.woolN = (bed.woolN or 0) + 1
+    if bed.woolN < WOOL_MIN then return end
+    local top, n = nil, 0
+    for c, k in pairs(bed.wool) do if k > n then top, n = c, k end end
+    if n / bed.woolN < WOOL_SHARE then return end
+    bed.woolDone = true
+    if owners(s, bedPos(bed)) then return end
+    local code = D.WOOL_TEAMS and D.WOOL_TEAMS[top]
+    local team = code and teamsByCode(g)[code]
+    if not team or #team == 0 then log("island: wool %d around a bed - team unknown", top) return end
+    placeTeam(g, team, bedPos(bed), "their wool")
 end
 
 local function onBedBlock(g, x, y, z, id)
@@ -1076,6 +1137,32 @@ function X.over(g)
         for _, r in ipairs(s.rides) do
             local ride = D.DANCE_RIDES[r.type]
             if ride and s.winners[lower(r.rider)] then call(r.rider, ride.ids, (not ride.confirmed) and "not seen in a real game yet" or nil) end
+        end
+        -- Many unridden mounts at once: Chicken Apocalypse (3+ chickens) or
+        -- Dragon Fire (2+ dragons), not a riding dance.
+        local ridden = {}
+        for _, r in ipairs(s.rides) do if s.winners[lower(r.rider)] then ridden[r.type] = true end end
+        for typ, many in pairs({ [93] = { at = 3, ids = { "victorydance_chicken_apocalypse" } },
+            [63] = { at = 2, ids = { "victorydance_dragon_fire" }, maybe = "several dragons - not seen in a real game yet" } }) do
+            if not ridden[typ] then
+                local count, near = 0, {}
+                for _, m in ipairs(g.mobs or {}) do
+                    local meta = g.mobMeta and g.mobMeta[m.id] or {}
+                    if m.type == typ and m.at >= g.overAt - 1000 and m.at <= g.overAt + DANCE_MS and not meta.named then
+                        local by = {}
+                        for _, ev in ipairs(evs) do if flat(ev.pos, m.pos) <= 8 then by[#by + 1] = ev.owner end end
+                        if #by > 0 then
+                            count = count + 1
+                            for _, o in ipairs(by) do near[lower(o)] = o end
+                        end
+                    end
+                end
+                if count >= many.at then
+                    local owners = {}
+                    for _, o in pairs(near) do owners[#owners + 1] = o end
+                    for _, o in ipairs(owners) do call(o, many.ids, many.maybe or (#owners > 1 and "other winners stood close" or nil)) end
+                end
+            end
         end
         for _, sign in ipairs(D.DANCE_SIGNS) do
             local near = {}
@@ -1246,6 +1333,7 @@ starfish.events.on("world:blockChange", function(e)
         return
     end
     onBedBlock(g, e.x, e.y, e.z, id)
+    if id == 35 then onWool(g, e.x, e.y, e.z, m) end
     local at = now() - g.startAt
     local list = S(g).startBlocks
     if at <= TOPPER_WATCH_MS and #list < 20000 then list[#list + 1] = { x = e.x, y = e.y, z = e.z, id = id, m = m, at = at } end
