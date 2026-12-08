@@ -3,9 +3,9 @@ plugin = {
     displayName = "Cosmetic Denicker",
     command = "cd",
     prefix = "§dCD",
-    version = "0.2.1",
+    version = "0.2.2",
     minStarfishVersion = "0.1.0-beta.19",
-    description = "Spots nicked players' cosmetics and finds who they are after the game",
+    description = "Spots nicked players' cosmetics and guesses who they are after the game",
     readme = [[
 Spots the cosmetics nicked players use in Bed Wars and helps find who they are.
 
