@@ -1,6 +1,6 @@
 # Cosmetic Denicker
 
-Spots nicked players' cosmetics and finds who they are after the game
+Spots nicked players' cosmetics and guesses who they are after the game
 
 ## Requires
 
@@ -9,8 +9,8 @@ Spots nicked players' cosmetics and finds who they are after the game
 
 ## Commands
 
-- `/autoblock [state]`: Turn Auto Block Nicks on or off
-- `/key <key>`: Set your Aurora API key
-- `/list`: Nicks from your last game and saved ones
-- `/remove <nick> [confirm]`: Remove a saved nick, or all
-- `/search <nick>`: List likely players for a nick
+- `/cd autoblock [state]`: Turn Auto Block Nicks on or off
+- `/cd key <key>`: Set your Aurora API key
+- `/cd list`: Nicks from your last game and saved ones
+- `/cd remove <nick> [confirm]`: Remove a saved nick, or all
+- `/cd search <nick>`: List likely players for a nick
