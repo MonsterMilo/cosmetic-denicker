@@ -1,8 +1,8 @@
 {
   "name": "cosmetic-denicker",
   "display_name": "Cosmetic Denicker",
-  "version": "0.2.1",
-  "description": "Spots nicked players' cosmetics and finds who they are after the game",
+  "version": "0.2.2",
+  "description": "Spots nicked players' cosmetics and guesses who they are after the game",
   "prefix": "§dCD",
   "homepage": null,
   "dependencies": [
@@ -19,23 +19,23 @@
   ],
   "commands": [
     {
-      "usage": "/autoblock [state]",
+      "usage": "/cd autoblock [state]",
       "description": "Turn Auto Block Nicks on or off"
     },
     {
-      "usage": "/key <key>",
+      "usage": "/cd key <key>",
       "description": "Set your Aurora API key"
     },
     {
-      "usage": "/list",
+      "usage": "/cd list",
       "description": "Nicks from your last game and saved ones"
     },
     {
-      "usage": "/remove <nick> [confirm]",
+      "usage": "/cd remove <nick> [confirm]",
       "description": "Remove a saved nick, or all"
     },
     {
-      "usage": "/search <nick>",
+      "usage": "/cd search <nick>",
       "description": "List likely players for a nick"
     }
   ],
