@@ -3,7 +3,7 @@ plugin = {
     displayName = "Cosmetic Denicker",
     command = "cd",
     prefix = "§dCD",
-    version = "0.2.2",
+    version = "0.2.3",
     minStarfishVersion = "0.1.0-beta.19",
     description = "Spots nicked players' cosmetics and guesses who they are after the game",
     readme = [[
@@ -1326,12 +1326,21 @@ local function search(n, quiet)
                 local nb = withoutRandoms(b)
                 if nb then starfish.log.debug("Aurora: Random not accepted - asking without it") return ask(nb) end
             end
-            if not res.success or not res.data or type(res.data.data) ~= "table" then
-                local why = ({ [401] = "Aurora rejected the key.", [403] = "Aurora refused this key.", [404] = "nobody found.",
-                    [422] = "Aurora couldn't use those values.", [429] = "rate limited, try later." })[res.status or 0]
+            if not res.success or type(res.data) ~= "table" or type(res.data.data) ~= "table" then
+                local why = ({ [401] = "key missing or wrong.", [403] = "key refused. Check /cd key.", [404] = "nobody found.",
+                    [422] = "couldn't use those values.", [429] = "rate limited, try later." })[res.status or 0]
                 if res.status ~= 404 then
                     n.searching = nil
-                    status("§cAurora: " .. (why or (res.data and (res.data.cause or res.data.message)) or "error, try later."))
+                    local cause = type(res.data) == "table" and (res.data.cause or res.data.message) or nil
+                    starfish.log.debug(("Aurora failed: status %s, error %s, body %s"):format(tostring(res.status), tostring(res.error), tostring(res.body):sub(1, 200)))
+                    if not res.status then
+                        -- Never reached Aurora: no internet, firewall/antivirus, or a timeout.
+                        status(component("§cCouldn't reach Aurora. Check your connection.", "§7" .. tostring(res.error or "no answer")))
+                    elseif res.status >= 500 then
+                        status("§cAurora is down (" .. res.status .. "). Try later.")
+                    else
+                        status("§cAurora: " .. (why or cause or ("error " .. res.status .. ".")))
+                    end
                     return
                 end
                 res.data = { data = {} }
