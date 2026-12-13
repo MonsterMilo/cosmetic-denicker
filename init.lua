@@ -3,7 +3,7 @@ plugin = {
     displayName = "Cosmetic Denicker",
     command = "cd",
     prefix = "§dCD",
-    version = "0.2.3",
+    version = "0.2.4",
     minStarfishVersion = "0.1.0-beta.19",
     description = "Spots nicked players' cosmetics and guesses who they are after the game",
     readme = [[
@@ -1225,11 +1225,46 @@ local function queueUnblock(name)
     pumpBlocks()
 end
 
+-- Which Bed Wars team a tab team is: its name (Red, Blue...) or the colour of its
+-- team letter ("§c§lR "); nil for anything else (a lobby's rank teams).
+-- Always given as the colour code, so both kinds compare.
+local BEDWARS_TEAMS = { red = "c", blue = "9", green = "a", yellow = "e", aqua = "b", white = "f", pink = "d", gray = "8", grey = "8" }
+local function teamKey(team)
+    if type(team) ~= "table" then return nil end
+    local n = tostring(team.name or ""):lower():gsub("%d+$", "")
+    if BEDWARS_TEAMS[n] then return BEDWARS_TEAMS[n] end
+    local prefix = tostring(team.prefix or "")
+    local letter = prefix:gsub("§.", ""):match("^%s*(.-)%s*$")
+    if not letter:match("^%a$") then return nil end
+    local code = prefix:match("§([0-9a-fA-F])")
+    return code and code:lower() or nil
+end
+
+-- Your team, remembered for the game (after you're out it can't be read).
+local function myTeam(g)
+    local ok, me = pcall(starfish.players.me)
+    local mine = ok and me and teamKey(me.team) or nil
+    if mine then g.myTeam = mine end
+    return g.myTeam
+end
+
+-- Teammates (so your party too) are never blocked. Unknown teams wait for the next scan.
+local function blockable(g, n)
+    if n.teammate then return false end
+    local mine = myTeam(g)
+    if not mine then return false end
+    local p = starfish.players.byName(n.name)
+    local theirs = p and teamKey(p.team)
+    if not theirs then return false end
+    if theirs == mine then n.teammate = true return false end
+    return true
+end
+
 local function autoBlock(g)
     if not starfish.config.get("autoBlock.enabled") or not g or not g.startAt or not location.inGame then return end
     for _, key in ipairs(g.order) do
         local n = g.nicks[key]
-        if not n.blockQueued and not isBlocked(n.name) and not realNameOf(n.name) then
+        if not n.blockQueued and not isBlocked(n.name) and not realNameOf(n.name) and blockable(g, n) then
             n.blockQueued = true
             blockQueue[#blockQueue + 1] = n.name
         end
